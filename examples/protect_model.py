@@ -12,7 +12,7 @@ x = torch.randn(1, 512, device=device)
 
 with torch.no_grad():
     clean = model(x)
-    model[0].weight.view(-1).view(torch.int32)[1000] ^= 1 << 30  # pretend the memory failed
+    model[2].bias.view(torch.int32)[0] ^= 1 << 30  # pretend the memory failed
     broken = model(x)
     repaired = shield.run(lambda: model(x))
 
