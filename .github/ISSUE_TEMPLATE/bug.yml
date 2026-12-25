@@ -1,0 +1,12 @@
+name: Report a bug
+description: vramecc crashed, missed a change, or repaired something wrongly
+labels: [bug]
+body:
+  - type: textarea
+    id: problem
+    attributes: { label: What happened, description: "Include a small script and its full output if you can." }
+    validations: { required: true }
+  - type: input
+    id: system
+    attributes: { label: System, placeholder: "vramecc 0.1.0, RTX 3090, driver 550, PyTorch 2.6, Ubuntu 24.04" }
+    validations: { required: true }

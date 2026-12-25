@@ -1,0 +1,11 @@
+name: Report faults it found
+description: Tell us about real bit flips vramecc caught on your GPU
+body:
+  - type: input
+    id: system
+    attributes: { label: System, placeholder: "GPU, driver, PyTorch version, size of the weights" }
+    validations: { required: true }
+  - type: textarea
+    id: events
+    attributes: { label: Events, description: "shield.check().events or shield.last_report.events" }
+    validations: { required: true }
