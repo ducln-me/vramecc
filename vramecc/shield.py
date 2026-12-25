@@ -150,7 +150,7 @@ class Shield:
         region = self._region(block)
         start = (block - region.first) * BLOCK
         view = region.data[start:start + BLOCK]
-        found = view.cpu()
+        found = view.to("cpu", copy=True)  # a copy even on the CPU, where the next lines change view
         if region.copy is not None:
             good = region.copy[start:start + BLOCK]
             wrong = sorted({int(i) // 4 for i in (found != good).nonzero().flatten()})
