@@ -29,9 +29,10 @@ class KVCode:
         self.code = torch.zeros((self.rows, self.columns, 3), dtype=torch.int64, device=self.device)
         self.mirror = self.code.clone()
         if kernel is not None:
-            starts = [t.data_ptr() + h * self.capacity * self.token_bytes for t in tensors for h in range(self.heads)]
-            self._starts = torch.tensor(starts, dtype=torch.int64).pin_memory()
-            self._bounds = min(t.data_ptr() for t in tensors), max(t.data_ptr() + t.nbytes for t in tensors)
+            from .cuda import region_table
+
+            size = self.capacity * self.token_bytes
+            self._table = region_table([(t.data_ptr() + h * size, size, 0) for t in tensors for h in range(self.heads)])
 
     @property
     def nbytes(self):
@@ -47,12 +48,8 @@ class KVCode:
             index = torch.arange(1, words.shape[2] + 1, device=self.device)
             weighted = words * index
             return torch.stack([words.sum(2), weighted.sum(2), (weighted * index).sum(2)], 2)
-        # The addresses are made anew each time, so they do not sit in device memory between checks.
-        offsets = (first + tokens * torch.arange(rows, device=self.device)[:, None]) * self.token_bytes
-        addresses = (offsets + self._starts.to(self.device, non_blocking=True)).reshape(-1)
-        lengths = torch.full((addresses.numel(),), tokens * self.token_bytes, dtype=torch.int32, device=self.device)
-        out = torch.empty((addresses.numel(), 3), dtype=torch.int64, device=self.device)
-        self.kernel(addresses, lengths, out, *self._bounds)
+        out = self.kernel.sums(self._table, rows * self.columns, rows, tokens * self.token_bytes,
+                               first * self.token_bytes)
         return out.view(rows, self.columns, 3)
 
     def _stored(self):

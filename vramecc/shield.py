@@ -15,7 +15,7 @@ class UnstableMemory(RuntimeError):
 
 @dataclass
 class Event:
-    name: str  # parameter or buffer
+    name: str  # parameter or buffer, or "(check)" if only the result of the check was damaged
     offset: int  # byte offset of the 32-bit word inside its memory, -1 if unknown
     xor: int  # flipped bits, 0 if unknown
     repaired: bool
@@ -108,29 +108,23 @@ class Shield:
     # -------------------------------------------------------------- checksums
 
     def _setup_kernel(self):
-        from .cuda import Kernel
+        from .cuda import Kernel, region_table
 
         self._kernel = Kernel(self.device)
-        addresses = torch.empty(self.blocks, dtype=torch.int64)
-        lengths = torch.empty(self.blocks, dtype=torch.int32)
-        for r in self._regions:
-            start, size = r.data.data_ptr(), r.data.numel()
-            offsets = torch.arange(r.blocks, dtype=torch.int64) * BLOCK
-            addresses[r.first:r.first + r.blocks] = start + offsets
-            lengths[r.first:r.first + r.blocks] = (size - offsets).clamp(max=BLOCK).int()
-        self._bounds = (int(addresses.min()), int((addresses + lengths.long()).max()))
-        self._addresses, self._lengths = addresses.pin_memory(), lengths.pin_memory()
+        self._table = region_table([(r.data.data_ptr(), r.data.numel(), r.first) for r in self._regions])
+        self._reference = self._reference.pin_memory()  # the GPU reads it from there
+
+    def _first_difference(self):
+        """None if all sums are right, else the number of a block that is not, or -1 if unknown."""
+        if self._kernel is not None:
+            return self._kernel.first_difference(self._table, self._reference)
+        return next(iter(self._bad(self._sums())), None)
 
     def _sums(self):
         """Checksums of the device memory, on the CPU."""
         if self._kernel is None:
             return torch.cat([block_sums(r.data) for r in self._regions]).cpu()
-        # The table is uploaded each time, so it does not sit in device memory between checks.
-        addresses = self._addresses.to(self.device, non_blocking=True)
-        lengths = self._lengths.to(self.device, non_blocking=True)
-        out = torch.empty((self.blocks, 3), dtype=torch.int64, device=self.device)
-        self._kernel(addresses, lengths, out, *self._bounds)
-        return out.cpu()
+        return self._kernel.sums(self._table, self.blocks).cpu()
 
     def _bad(self, sums):
         if torch.equal(sums, self._reference):
@@ -184,13 +178,14 @@ class Shield:
         """Compare the weights with the reference, repair what differs, and say what happened."""
         self._check_owners()
         report = Report()
-        first = self._bad(self._sums())
-        if not first:
+        first = self._first_difference()
+        if first is None:
             return report
         sums = self._sums()  # read again: was it the memory, or the reading?
         bad = self._bad(sums)
-        for block in sorted(set(first) - set(bad)):
-            report.events.append(Event(self._region(block).name, -1, 0, False, transient=True))
+        if first not in bad:
+            name = self._region(first).name if first >= 0 else "(check)"
+            report.events.append(Event(name, -1, 0, False, transient=True))
         repaired = {}
         for _ in range(attempts):
             if not bad:
