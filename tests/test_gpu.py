@@ -47,6 +47,15 @@ class KernelTest(unittest.TestCase):
                              [("weight", 493824, 32, True)])
             self.assertTrue(torch.equal(m.weight, gold))
 
+    def test_the_copy_in_ram_is_the_original_memory(self):
+        m = torch.nn.Linear(300, 300).eval()
+        address = m.weight.data_ptr()
+        shield = protect(m, "cuda")
+        self.assertEqual(shield._regions[0].copy.data_ptr(), address)
+        m.weight.data.zero_()
+        self.assertTrue(shield.check().ok)
+        self.assertGreater(float(m.weight.abs().sum()), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

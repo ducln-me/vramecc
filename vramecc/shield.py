@@ -25,6 +25,7 @@ class Event:
 @dataclass
 class Report:
     events: List[Event] = field(default_factory=list)
+    repeated: int = 0  # forward passes whose result was thrown away
 
     @property
     def changed(self):
@@ -215,9 +216,28 @@ class Shield:
             if not latest.changed:
                 self.last_report = report
                 return result
+            report.repeated += 1
         self.last_report = report
         raise UnstableMemory("The weights kept changing: %d events, last in %s"
                              % (len(report.events), report.events[-1].name))
+
+    def generate(self, input_ids, max_new_tokens=128, attention_mask=None, eos_token_id=None, pad_token_id=None,
+                 choose=None, every=16, retries=20):
+        """Generate text with a transformers causal language model; protects the KV cache as well.
+
+        Every ``every`` tokens the weights and all of the KV cache are checked. After a repair, the tokens since the
+        last good check are generated again. If the cache cannot be repaired, generation starts again from the prompt.
+        Returns the prompts with the new tokens, on the CPU. ``last_report`` tells what was repaired.
+
+        ``choose(logits)`` picks the next token of each sequence, by default the most likely one. Prompts of different
+        length must be padded on the left and need ``attention_mask``. ``eos_token_id`` and ``pad_token_id`` default to
+        those of the model; ``eos_token_id=[]`` never stops early. Raises UnstableMemory after ``retries`` failures in
+        a row.
+        """
+        from .generate import generate
+
+        return generate(self, input_ids, max_new_tokens, attention_mask, eos_token_id, pad_token_id, choose, every,
+                        retries)
 
 
 def protect(model, device="cuda", reference=None, keep_copy=True, exclude=()) -> Shield:
@@ -236,6 +256,7 @@ def protect(model, device="cuda", reference=None, keep_copy=True, exclude=()) ->
     if reference is None:
         if any(t.device.type != "cpu" for t in tensors.values()):
             raise ValueError("The model is already on a device; pass reference=<CPU state_dict it was loaded from>")
-        reference = {n: t.detach().clone() for n, t in tensors.items()}
+        # Moving to a GPU leaves the CPU memory as it was, so that can serve as the copy.
+        reference = {n: t.detach().clone() if device.type == "cpu" else t.detach() for n, t in tensors.items()}
     model.to(device)
     return Shield(model, reference, keep_copy, exclude)

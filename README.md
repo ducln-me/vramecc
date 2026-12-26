@@ -1,13 +1,14 @@
 # vramecc
 
-Check the weights of a PyTorch model on the GPU, and repair them when bits flip.
+Check the weights and the KV cache of a PyTorch model on the GPU, and repair them when bits flip.
 
 GeForce and many other GPUs have no ECC memory. When a bit of a weight flips, the model keeps running and gives
 slightly or wildly wrong results without any error. `vramecc` keeps a small check code for every 4 KiB of weights,
 verifies it on the GPU in milliseconds, and restores what changed.
 
-> **Experimental, and not a replacement for ECC.** It protects only weights and buffers that do not change during
-> inference. Activations, wrong arithmetic and the memory of other programs are not covered.
+> **Experimental, and not a replacement for ECC.** It protects weights and buffers that do not change during
+> inference, and the KV cache of language models. Activations, wrong arithmetic and the memory of other programs are
+> not covered.
 
 ## Quick start
 
@@ -36,6 +37,32 @@ for event in report.events:
 
 [examples/protect_model.py](examples/protect_model.py) flips a bit on purpose and shows the repair.
 
+## Language models
+
+With a causal language model from Hugging Face `transformers` (4.57 or newer), the KV cache is protected as well:
+
+```python
+model = AutoModelForCausalLM.from_pretrained(name, torch_dtype=torch.bfloat16).eval()   # on the CPU
+shield = protect(model, "cuda")
+tokens = shield.generate(tokenizer(prompt, return_tensors="pt").input_ids, max_new_tokens=256)
+print(tokenizer.decode(tokens[0]))
+```
+
+Every 16 tokens it checks the weights and the whole cache. If something changed, it is repaired and the tokens since
+the last good check are generated again. If the cache cannot be repaired, generation starts again from the prompt.
+
+| Argument of `shield.generate()` | Meaning |
+|---|---|
+| `attention_mask` | For prompts of different length, padded on the left |
+| `choose=function` | Picks the next tokens from the logits, for sampling. Default: the most likely token |
+| `eos_token_id`, `pad_token_id` | Default: those of the model. `eos_token_id=[]` never stops early |
+| `every=16` | Tokens between two checks |
+| `retries=20` | Failures in a row before it raises `UnstableMemory` |
+
+Other settings in the model's `generation_config`, such as a repetition penalty, are not applied. Models with
+sliding-window or other special caches are refused. vLLM and llama.cpp are not supported.
+[examples/generate_text.py](examples/generate_text.py) flips bits in the cache on purpose and shows the repair.
+
 ## Options
 
 | Argument of `protect()` | Meaning |
@@ -46,7 +73,8 @@ for event in report.events:
 
 `shield.run(forward, retries=3)` raises `UnstableMemory` instead of returning a result it cannot trust.
 `shield.check()` returns a report: `report.changed` if anything differed, `report.ok` if the weights are correct
-again. Call `protect()` again after loading other weights or replacing parameters.
+again. `shield.last_report` is the report of the last `run()` or `generate()`; `repeated` counts the passes that were
+thrown away. Call `protect()` again after loading other weights or replacing parameters.
 
 ## How it works
 
@@ -61,6 +89,10 @@ $$S_0=\sum w_i,\quad S_1=\sum i\,w_i,\quad S_2=\sum i^2 w_i$$
 - The sums are computed by a small CUDA kernel that reads the weights in place. The reference stays on the CPU.
 
 A check runs after the forward pass. A bit that flips during the pass is found then, and the pass is repeated.
+
+The KV cache uses the same code. New tokens only add to the sums, so old tokens need not be read again when the cache
+grows. Its code has to live on the GPU, in two copies (about 1.2% of the cache), so that a damaged code is not mistaken
+for a damaged cache. There is no copy of the cache itself: one wrong word per block is repaired from the sums.
 
 ## Measured
 
@@ -93,10 +125,32 @@ memory. `vramecc` replaced a check that copies all weights to the CPU after ever
 - **Some images still differ** from the usual result, about 5% without the hold, with either check: the faults also
   hit data that is not protected. With the hold this dropped to 1 of 360 for each.
 
+**Text generation on the same faulty card**, with `benchmarks/generate.py`: 1024 tokens of prompt, 384 new tokens, 3
+batches per run, 2 runs per row. "Changed" means different from the text of a run without faults.
+
+| Model, batch | Faulty region | Mode | Sequences changed | Faults repaired | Time per token step |
+|---|---|---|---:|---:|---:|
+| Qwen2.5-1.5B, 8 | held | plain | 0 of 48 | | 17.1 ms |
+| | held | protected | 0 of 48 | 0 | 17.8 ms |
+| | not held | plain | **40 of 48** | | 17.1 ms |
+| | not held | protected | **0 of 48** | 90 | 26.1 ms |
+| Qwen2.5-7B, 4 | held | plain | 0 of 24 | | 31.9 ms |
+| | held | protected | 0 of 24 | 44 | 46.4 ms |
+| | not held | plain | 0 of 24 | | 31.9 ms |
+| | not held | protected | 0 of 24 | 55 | 48.2 ms |
+
+- Without faults, protection costs about 4% for the 1.5B model. With faults it costs more, because tokens are
+  generated again.
+- The 7B model fills most of the card, so it also met faults outside the region that was held. Two faults in its cache
+  could not be repaired in place; generation started again from the prompt and gave the same text. The unprotected 7B
+  runs gave the same text too, so these runs show that repairs work, not that they were needed.
+- Most faults were in the weights: 173 of 189. The cost for the 7B model without faults was not measured.
+
 ## Limits
 
-- **Weights only.** A fault in activations or in the arithmetic itself goes unnoticed. For wrong arithmetic look at
-  [sdcwatch](https://github.com/Rrocketter/sdcwatch).
+- **Weights and KV cache only.** A fault in activations or in the arithmetic itself goes unnoticed. For wrong
+  arithmetic look at [sdcwatch](https://github.com/Rrocketter/sdcwatch).
+- A KV entry that is damaged before its check code is computed, right after the step that wrote it, is not noticed.
 - A fault that appears and vanishes between two checks, or that only affects one read, can be missed.
 - The result of a pass that used a damaged weight must be thrown away; `run()` does this for you.
 - Not a defence against deliberate attacks: someone who can change weights can also change them consistently.
@@ -112,6 +166,9 @@ attacks and faults, such as [RADAR](https://arxiv.org/abs/2101.08254),
 [WeightSentry](https://dl.acm.org/doi/full/10.1145/3768725.3768734) and [LM-Fix](https://arxiv.org/abs/2511.02866),
 and [sdcwatch](https://github.com/Rrocketter/sdcwatch) can fingerprint weights. `vramecc` is a small library that
 checks every bit exactly on the GPU and puts the right value back.
+
+For the KV cache, [arXiv 2604.17249](https://arxiv.org/abs/2604.17249) studies bit flips in shared cache blocks and
+detects them with checksums.
 
 ## Contributing
 

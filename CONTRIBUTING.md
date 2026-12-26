@@ -10,9 +10,9 @@ Real faults are rare and each one teaches something. If `vramecc` caught one, or
 
 1. Fork the repository and create a branch.
 2. Make your change. Add a test if the behaviour changes.
-3. Run the tests. All but `tests/test_gpu.py` run on the CPU:
+3. Run the tests. They need no GPU, but use one if there is one:
    ```sh
-   pip install -e .
+   pip install -e ".[llm]"
    python -m unittest discover -s tests
    uvx ruff check .      # optional style check
    ```
@@ -25,6 +25,7 @@ the generated `vramecc/_ptx.py` too.
 
 - Windows with a real GPU, and newer GPUs (RTX 40 and 50 series).
 - Training: the check code would have to be updated after every optimizer step.
+- vLLM, llama.cpp and sliding-window caches for `generate()`.
 - Activations. A software check there costs much more; ideas and measurements are welcome.
 - AMD GPUs: a second backend for the checksum kernel.
 

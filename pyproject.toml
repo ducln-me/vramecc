@@ -4,14 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vramecc"
-description = "Detect and repair bit flips in PyTorch model weights on GPUs without ECC"
+description = "Detect and repair bit flips in the weights and KV cache of PyTorch models on GPUs without ECC"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
 dependencies = ["torch>=2.2"]
-keywords = ["gpu", "vram", "ecc", "bit-flip", "pytorch", "silent-data-corruption"]
+keywords = ["gpu", "vram", "ecc", "bit-flip", "pytorch", "kv-cache", "silent-data-corruption"]
 classifiers = ["Development Status :: 3 - Alpha", "Environment :: GPU :: NVIDIA CUDA"]
 dynamic = ["version"]
+
+[project.optional-dependencies]
+llm = ["transformers>=4.57"]
 
 [project.urls]
 Homepage = "https://github.com/ducln-me/vramecc"
